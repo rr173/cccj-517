@@ -1,0 +1,69 @@
+# Review-draft enabled WsgiDAV configuration (single instance).
+#
+# Start with:
+#   /workspace/start_review.sh /workspace/review_wsgidav.yaml
+# or:
+#   /workspace/.venv/bin/python -m wsgidav.review.cli serve \
+#       /workspace/review_wsgidav.yaml --port 8080
+#
+# Endpoints on the main port (8080):
+#   editor WebDAV (original address):  http://127.0.0.1:8080/
+#   reviewer draft WebDAV:             http://127.0.0.1:8080/drafts/<DRAFT-ID>/<path>
+#   management JSON API:               http://127.0.0.1:8080/__review/...
+#
+# A separate loopback management API is also started on 127.0.0.1:9091.
+
+host: 0.0.0.0
+port: 8080
+verbose: 2
+
+review:
+  # Dedicated persistent directory for THIS share. It contains:
+  #   live/   the editor WebDAV root (ordinary files under pre-existing dirs)
+  #   review/ SQLite metadata + immutable blob store
+  # Disk-block reclamation is measured on this directory.
+  state_root: /workspace/review-data
+
+  # Bearer token accepted by the management API (same-port /__review and the
+  # optional standalone management port). Leave empty to disable bearer auth.
+  admin_token: "review-admin-token"
+
+  # Basic-auth users allowed to call the management API in addition to the
+  # 'admin' role below.
+  admin_users: [admin]
+
+  # Resume an interrupted GC run automatically after a restart.
+  gc_auto_resume: true
+
+  # Shared authorization for BOTH the editor plane ("/") and the reviewer
+  # draft plane ("/drafts/..."): the stock WsgiDAV HTTPAuthenticator uses the
+  # same account table. Remove 'users' (or set to {}) for anonymous access.
+  users:
+    admin:
+      password: "admin-pass"
+      roles: [admin]
+    editor:
+      password: "editor-pass"
+      roles: [editor]
+    reviewer:
+      password: "review-pass"
+      roles: [reviewer]
+
+  # Optional standalone loopback management API (same endpoints at root).
+  management:
+    host: 127.0.0.1
+    port: 9091
+    token: "review-admin-token"
+
+http_authenticator:
+  accept_basic: true
+  accept_digest: false
+  default_to_digest: false
+
+dir_browser:
+  enable: true
+  directory_slash: true
+
+logging:
+  enable: true
+  enable_loggers: ["wsgidav"]
