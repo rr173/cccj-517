@@ -3,6 +3,14 @@
 ## 5.0.0 / Unreleased
 
 - Use ruff instead of black/isort
+- Add online workspace migration (`wsgidav.migration`): move a live WebDAV
+  workspace, including its active write locks with their original tokens, from
+  one storage backend to another without downtime. Adds lock-storage
+  `export_locks()`/`import_locks()`, a workspace router with atomic hot-swap,
+  a migration state machine (prepare/sync/cutover/detach), a management HTTP
+  API and the `wsgidav-migrate` CLI. Editors keep using their original URL,
+  account and lock tokens; confirmed writes/deletes and lock operations
+  survive the cutover and the source instance shutdown.
 
 ## 4.4.1 / Unreleased
 

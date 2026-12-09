@@ -1,0 +1,55 @@
+# Sample configuration for a migration-enabled WsgiDAV gateway.
+#
+# Start with:
+#     wsgidav-migrate serve sample_migration_gateway.yaml
+#
+# The gateway serves two independent workspaces (each with its own file
+# storage, account table and lock table) on two external addresses. A
+# migration moves one route from one workspace to the other while editors
+# keep using their original URL; the management API (separate loopback port)
+# is used to drive and observe the migration.
+
+migration:
+  # Optional HTTP header that forces route selection (handy behind a reverse
+  # proxy and for tests). Host-based routing works without it.
+  route_header: X-Workspace
+
+  # Separate loopback-only management API (see wsgidav-migrate CLI).
+  management:
+    host: 127.0.0.1
+    port: 9090
+    # token: change-me
+
+  workspaces:
+    plate-a:
+      path: /var/lib/wsgidav/plate-a
+      # `users: true` would allow anonymous access for this workspace.
+      users:
+        editor:
+          password: secret
+          roles: [editor]
+      readonly: false
+    plate-b:
+      path: /var/lib/wsgidav/plate-b
+      # Account names may be identical across workspaces; they stay isolated.
+      users:
+        editor:
+          password: secret
+          roles: [editor]
+      readonly: false
+
+  routes:
+    - host: a.example.com
+      prefix: /
+      workspace: plate-a
+    - host: b.example.com
+      prefix: /
+      workspace: plate-b
+
+  # Raw WsgiDAV configuration overrides (optional).
+  extra:
+    verbose: 3
+    http_authenticator:
+      accept_basic: true
+      accept_digest: false
+      default_to_digest: false

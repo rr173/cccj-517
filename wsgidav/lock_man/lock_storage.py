@@ -13,6 +13,7 @@ See :class:`~wsgidav.lock_man.lock_storage.LockStorageDict`
 See :class:`~wsgidav.lock_man.lock_storage.LockStorageShelve`
 """
 
+import copy
 import os
 import shelve
 import time
@@ -330,6 +331,112 @@ class LockStorageDict:
                         __appendLocks(ltoks)
 
             return lockList
+        finally:
+            self._lock.release()
+
+    # -- Migration support -------------------------------------------------
+
+    def export_locks(self):
+        """Return a deep-copied snapshot of all currently valid locks.
+
+        The snapshot is a plain list of lock dictionaries, including the
+        original tokens and absolute expiration timestamps, so that a lock
+        acquired on one instance can be re-created on another instance with
+        the same token. Expired locks are purged (via :meth:`get`) and not
+        part of the result.
+
+        The returned data only contains built-in types (str, float, ...) and
+        is therefore safe to serialize (e.g. JSON) or hand over to
+        :meth:`import_locks`.
+        """
+        snapshot = []
+        self._lock.acquire_read()
+        try:
+            for key in list(self._dict.keys()):
+                if key.startswith("URL2TOKEN:"):
+                    continue
+                # get() also purges expired entries
+                lock = self.get(key)
+                if lock is not None:
+                    snapshot.append(copy.deepcopy(lock))
+        finally:
+            self._lock.release()
+        return snapshot
+
+    def import_locks(self, locks, *, replace=False):
+        """Re-create locks from a snapshot produced by :meth:`export_locks`.
+
+        locks:
+            Iterable of lock dictionaries as returned by export_locks().
+            Each lock must carry a ``token`` and an absolute ``expire``
+            timestamp. Locks that are already expired are skipped, so
+            released/expired locks never come back to life.
+        replace:
+            If True, remove every existing lock first. Otherwise imported
+            locks are merged with the locks already present. A token that
+            already exists is overwritten with the imported state.
+
+        Returns the number of locks that were imported.
+
+        The URL2TOKEN index is rebuilt from the imported locks, so the
+        storage stays internally consistent.
+        """
+        self._lock.acquire_write()
+        try:
+            if replace:
+                self._dict.clear()
+            else:
+                # Drop the URL2TOKEN index; it is rebuilt below. Also remove
+                # entries for tokens that will be replaced, to avoid stale
+                # index references.
+                for key in list(self._dict.keys()):
+                    if key.startswith("URL2TOKEN:"):
+                        del self._dict[key]
+                for imported in locks:
+                    token = imported.get("token")
+                    if token in self._dict:
+                        del self._dict[token]
+
+            now = time.time()
+            count = 0
+            for imported in locks:
+                lock = copy.deepcopy(imported)
+                token = lock.get("token")
+                if not token:
+                    raise ValueError("Imported lock is missing a 'token' entry")
+                expire = float(lock.get("expire"))
+                if expire >= 0 and expire < now:
+                    # Do not resurrect expired locks
+                    continue
+
+                path = normalize_lock_root(lock.get("root"))
+                lock["root"] = path
+                # Keep the absolute expiration date; derive the remaining
+                # timeout from it for consistency with freshly created locks.
+                # A lock that is valid now but within a fraction of a second of
+                # expiry gets a small positive TTL rather than 0 (which
+                # validate_lock rejects).
+                lock["timeout"] = (
+                    max(1.0, expire - now) if expire >= 0 else -1
+                )
+                validate_lock(lock)
+
+                self._dict[token] = lock
+                count += 1
+
+            # Rebuild the URL2TOKEN index from all (old and new) lock entries
+            for token, lock in list(self._dict.items()):
+                if token.startswith("URL2TOKEN:"):
+                    continue
+                path = normalize_lock_root(lock["root"])
+                key = f"URL2TOKEN:{path}"
+                tok_list = self._dict.get(key, [])
+                if token not in tok_list:
+                    tok_list.append(token)
+                    self._dict[key] = tok_list
+
+            self._flush()
+            return count
         finally:
             self._lock.release()
 

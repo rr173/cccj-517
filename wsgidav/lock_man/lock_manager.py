@@ -37,6 +37,7 @@ The lock data model is a dictionary with these fields:
 """
 
 import secrets
+import threading
 import time
 from contextlib import contextmanager
 from pprint import pformat
@@ -141,6 +142,9 @@ class LockManager:
         # LOCK is acquired *after* the check but *before* the (potentially
         # slow) write completes (CWE-367).
         self._active_writes = {}
+        # Signaled whenever an active write transaction ends, so a migration
+        # cutover can wait for the last in-flight PUT body.
+        self._active_writes_cond = threading.Condition()
 
     def __del__(self):
         self.storage.close()
@@ -275,8 +279,32 @@ class LockManager:
                 self._active_writes.pop(url, None)
             else:
                 self._active_writes[url] = count
+            idle = not self._active_writes
         finally:
             self._lock.release()
+        if idle:
+            with self._active_writes_cond:
+                self._active_writes_cond.notify_all()
+
+    def has_active_write_transactions(self):
+        """Return True if any write transaction (e.g. an in-flight PUT body)
+        is currently open in this lock manager."""
+        self._lock.acquire_read()
+        try:
+            return bool(self._active_writes)
+        finally:
+            self._lock.release()
+
+    def wait_for_write_transactions(self):
+        """Block until all open write transactions have completed.
+
+        Used by the online migration cutover: the final content sync must not
+        run while a PUT request body is still being written, otherwise the
+        transferred tree could miss the very last write.
+        """
+        with self._active_writes_cond:
+            while self.has_active_write_transactions():
+                self._active_writes_cond.wait()
 
     @contextmanager
     def write_transaction(self, *, url, token_list, principal, depth="0"):
